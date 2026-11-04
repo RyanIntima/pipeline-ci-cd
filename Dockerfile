@@ -6,9 +6,6 @@ WORKDIR /app_teste/
 
 RUN pip install -r requirements.txt
 
-COPY . /app_teste/
+COPY . .
 
-CMD ["python", "main.py", "uvicorn app.main:app --reload"]
-
-
-## amanhã - Corrigir as melhorias que o claude citou para o projeto. Sem enrolação
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
