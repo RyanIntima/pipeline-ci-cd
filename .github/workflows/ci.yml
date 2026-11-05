@@ -149,7 +149,7 @@ jobs:
             uses: aws-actions/amazon-ecr-login@v2
                               
           - name: Tag SHA ECR
-            run: docker tag ${{ env.IMAGE_NAME }}:${{ github.sha }} 785662398012.dkr.ecr.us-east-2.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
+            run: docker tag ${{ env.IMAGE_NAME }}_${{ github.sha }} 785662398012.dkr.ecr.us-east-2.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
 
           - name: Push to ECR
             run: docker push 785662398012.dkr.ecr.us-east-2.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
