@@ -106,7 +106,8 @@ jobs:
             uses: actions/upload-artifact@v7
             with:
               name: docker-image
-              path: image.tar.gz
+              path: ${{ env.IMAGE_NAME }}_${{ github.sha }}.tar.gz
+              if-no-files-found: error
               retention-days: 1
 
     publish:
@@ -134,7 +135,7 @@ jobs:
               name: docker-image
           
           - name: Carregar imagem no docker
-            run: gunzip -c image.tar.gz | docker load
+            run: gunzip -c ${{ env.IMAGE_NAME }}_${{ github.sha }}.tar.gz | docker load
 
           - name: AWS access
             uses: aws-actions/configure-aws-credentials@v6
