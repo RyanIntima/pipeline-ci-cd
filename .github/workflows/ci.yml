@@ -137,6 +137,9 @@ jobs:
           - name: Carregar imagem no docker
             run: gunzip -c ${{ env.IMAGE_NAME }}_${{ github.sha }}.tar.gz | docker load
 
+          - name: Debug imagens
+            run: docker images
+
           - name: AWS access
             uses: aws-actions/configure-aws-credentials@v6
             with:
@@ -149,7 +152,7 @@ jobs:
             uses: aws-actions/amazon-ecr-login@v2
                               
           - name: Tag SHA ECR
-            run: docker tag ${{ env.IMAGE_NAME }}_${{ github.sha }} 785662398012.dkr.ecr.us-east-2.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
+            run: docker tag ${{ env.IMAGE_NAME }}_${{ github.sha }}:latest 785662398012.dkr.ecr.${{ secrets.AWS_REGION}}.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
 
           - name: Push to ECR
-            run: docker push 785662398012.dkr.ecr.us-east-2.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
+            run: docker push 785662398012.dkr.ecr.${{ secrets.AWS_REGION}}.amazonaws.com/${{ env.IMAGE_NAME }}:${IMAGE_TAG}
