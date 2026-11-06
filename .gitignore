@@ -6,4 +6,3 @@ venv/
 app.db
 *.db-journal
 .env
-*ci-cd.yml

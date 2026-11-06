@@ -1,0 +1,255 @@
+# =============================================================================
+# CI/CD — fluxo recomendado
+# =============================================================================
+#
+# Fluxo de branches (feature -> develop -> main):
+#
+#   feature/*  --PR-->  develop  --PR-->  main
+#      |                  |                 |
+#      |                  |                 +-- push (merge) => publica prod-<sha>
+#      |                  +-- push (merge) => publica dev-<sha>
+#      +-- PR aberto => lint + testes + build + validação (NÃO publica nada)
+#
+# Pipeline (cada etapa só roda se a anterior passou):
+#
+#   lint ──┐
+#          ├──> build (imagem + smoke test + Trivy) ──> publish (ECR)
+#   test ──┘                                            ^ só em push p/ develop/main
+#
+# Principais diferenças em relação ao ci.yml:
+#   1. "main" voltou para o gatilho de push. No ci.yml o build tinha lógica
+#      para gerar a tag prod-*, mas nunca rodava em main (só develop disparava).
+#   2. O build da imagem também roda em PRs (sem publicar). Assim um Dockerfile
+#      quebrado é pego ANTES do merge, e não depois.
+#   3. Build e publicação foram separados em jobs diferentes. A imagem é
+#      construída uma única vez, testada, escaneada e só então enviada — a
+#      mesma imagem validada é a que vai para o ECR.
+#   4. O job de publicação usa "environments" do GitHub (development/production),
+#      o que permite exigir aprovação manual antes de publicar em produção.
+#   5. O endereço do ECR vem da saída do amazon-ecr-login, em vez de ficar
+#      fixo no arquivo (o ci.yml usava a região do secret, mas a URL fixa em
+#      us-east-2 — se o secret mudasse, as duas coisas ficariam inconsistentes).
+#   6. O Trivy agora BLOQUEIA o pipeline quando encontra vulnerabilidade
+#      CRITICAL com correção disponível (antes era só informativo: exit-code 0).
+#   7. "concurrency" evita execuções duplicadas/concorrentes na mesma branch.
+#
+# ATENÇÃO: enquanto o ci.yml existir, os DOIS workflows vão rodar nos mesmos
+# eventos (e os dois vão publicar no ECR). Depois de validar este aqui, apague
+# o ci.yml ou desative-o na aba Actions do GitHub.
+# =============================================================================
+
+name: CI/CD
+
+on:
+  # push = código que JÁ entrou na branch (normalmente via merge de PR).
+  # É aqui que a imagem é publicada.
+  push:
+    branches:
+      - develop
+      - main
+
+  # pull_request = código que AINDA está em revisão.
+  # Só valida (lint, testes, build), nunca publica.
+  pull_request:
+    branches:
+      - develop
+      - main
+
+# Permissão mínima por padrão. Jobs que precisarem de mais pedem explicitamente.
+permissions:
+  contents: read
+
+# Se você der vários pushes seguidos no mesmo PR, as execuções antigas são
+# canceladas (economiza minutos). Em develop/main NÃO cancelamos, para nunca
+# interromper uma publicação no meio.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Valores reutilizados em vários jobs ficam num só lugar.
+env:
+  PYTHON_VERSION: '3.12'
+  IMAGE_NAME: ci-cd-testes
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) LINT — o mais rápido; roda em paralelo com os testes
+  # ---------------------------------------------------------------------------
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # Versão fixada: sem isso, uma release nova do Ruff com regras novas
+      # pode quebrar o pipeline sem você ter mudado nada no código.
+      - name: Instalar Ruff
+        run: pip install ruff==0.6.9
+
+      # --output-format=github faz os erros aparecerem como anotações
+      # direto nas linhas do código, na aba "Files changed" do PR.
+      - name: Lint
+        run: ruff check . --output-format=github
+
+  # ---------------------------------------------------------------------------
+  # 2) TESTES — em paralelo com o lint
+  # ---------------------------------------------------------------------------
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Rodar testes
+        run: python -m pytest
+
+  # ---------------------------------------------------------------------------
+  # 3) BUILD — constrói a imagem, valida que sobe e escaneia vulnerabilidades.
+  #    Roda em PR e em push. NÃO publica nada.
+  # ---------------------------------------------------------------------------
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Tag local temporária (o SHA do commit). A tag final dev-/prod- é
+      # decidida só no job de publicação.
+      - name: Build da imagem
+        run: docker build -t ${{ env.IMAGE_NAME }}:${{ github.sha }} .
+
+      # Smoke test: sobe o container e confirma que a API responde.
+      # Usa /api/health (feito para isso) em vez de /openapi.json.
+      - name: Smoke test do container
+        run: |
+          # O trap é registrado ANTES do docker run, para garantir a limpeza
+          # mesmo se o próprio "docker run" falhar no meio.
+          trap 'docker rm -f smoke-test >/dev/null 2>&1 || true' EXIT
+
+          docker run -d --name smoke-test -p 8000:8000 \
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+          for i in $(seq 1 15); do
+            if curl --fail --silent http://localhost:8000/api/health; then
+              echo ""
+              echo "Aplicação respondendo com sucesso."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Erro: a aplicação não respondeu dentro do tempo esperado."
+          docker logs smoke-test
+          exit 1
+
+      # Gate de segurança: falha se houver vulnerabilidade CRITICAL que já tem
+      # correção (ignore-unfixed). HIGH aparece no relatório mas não bloqueia.
+      # Dica: trocar "FROM python:3.12" por "FROM python:3.12-slim" no
+      # Dockerfile reduz MUITO a quantidade de vulnerabilidades encontradas.
+      - name: Scan de vulnerabilidades (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: table
+          vuln-type: os,library
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      # Salva a imagem já validada para o job de publicação reutilizar.
+      # Assim publicamos exatamente o que foi testado, sem rebuild.
+      # Em PR não há publicação, então nem precisamos salvar.
+      - name: Exportar imagem
+        if: github.event_name == 'push'
+        run: docker save ${{ env.IMAGE_NAME }}:${{ github.sha }} | gzip > image.tar.gz
+
+      - name: Enviar imagem para o próximo job
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: docker-image
+          path: image.tar.gz
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # 4) PUBLISH — envia a imagem para o ECR.
+  #    Só roda em push para develop ou main (ou seja, depois do merge).
+  # ---------------------------------------------------------------------------
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    # Environment do GitHub: main -> production, develop -> development.
+    # Em Settings > Environments > production você pode marcar
+    # "Required reviewers" para exigir aprovação antes de publicar em prod.
+    # (Se o environment não existir, o GitHub cria automaticamente.)
+    environment: ${{ github.ref_name == 'main' && 'production' || 'development' }}
+
+    steps:
+      # Prefixo da tag de acordo com a branch. Não precisa de "else" com erro
+      # como no ci.yml: o "on: push" acima já só aceita develop e main.
+      - name: Definir tag da imagem
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF_NAME" = "main" ]; then
+            echo "IMAGE_TAG=prod-${SHORT_SHA}" >> "$GITHUB_ENV"
+          else
+            echo "IMAGE_TAG=dev-${SHORT_SHA}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Baixar imagem validada
+        uses: actions/download-artifact@v8
+        with:
+          name: docker-image
+
+      - name: Carregar imagem no Docker
+        run: gunzip -c image.tar.gz | docker load
+
+      # Mantive as chaves de acesso (é o que você já tem configurado).
+      # Melhoria futura recomendada: usar OIDC, que dispensa guardar chaves
+      # no GitHub. Seria assim (exige criar uma IAM Role na AWS e adicionar
+      # "id-token: write" em permissions deste job):
+      #
+      #   with:
+      #     role-to-assume: arn:aws:iam::<ACCOUNT_ID>:role/<NOME_DA_ROLE>
+      #     aws-region: ${{ secrets.AWS_REGION }}
+      - name: Configurar credenciais AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.KEY_ID_AWS }}
+          aws-secret-access-key: ${{ secrets.ACCESS_KEY_AWS }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # O "id: ecr" permite ler a saída "registry" (ex.:
+      # 123456789012.dkr.ecr.us-east-2.amazonaws.com) nos próximos passos,
+      # em vez de deixar o ID da conta e a região fixos no arquivo.
+      - name: Login no ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag e push para o ECR
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          docker tag ${{ env.IMAGE_NAME }}:${{ github.sha }} "$REGISTRY/${{ env.IMAGE_NAME }}:${IMAGE_TAG}"
+          docker push "$REGISTRY/${{ env.IMAGE_NAME }}:${IMAGE_TAG}"
+          echo "Imagem publicada: $REGISTRY/${{ env.IMAGE_NAME }}:${IMAGE_TAG}" >> "$GITHUB_STEP_SUMMARY"
