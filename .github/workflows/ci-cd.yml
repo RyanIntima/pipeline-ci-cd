@@ -204,6 +204,12 @@ jobs:
     # (Se o environment não existir, o GitHub cria automaticamente.)
     environment: ${{ github.ref_name == 'main' && 'production' || 'development' }}
 
+    # Permissões do job substituem as globais, então contents: read é repetido.
+    # id-token: write permite ao job pedir o token OIDC ao GitHub.
+    permissions:
+      contents: read
+      id-token: write
+
     steps:
       # Prefixo da tag de acordo com a branch. Não precisa de "else" com erro
       # como no ci.yml: o "on: push" acima já só aceita develop e main.
@@ -224,20 +230,14 @@ jobs:
       - name: Carregar imagem no Docker
         run: gunzip -c image.tar.gz | docker load
 
-      # Mantive as chaves de acesso (é o que você já tem configurado).
-      # Melhoria futura recomendada: usar OIDC, que dispensa guardar chaves
-      # no GitHub. Seria assim (exige criar uma IAM Role na AWS e adicionar
-      # "id-token: write" em permissions deste job):
-      #
-      #   with:
-      #     role-to-assume: arn:aws:iam::<ACCOUNT_ID>:role/<NOME_DA_ROLE>
-      #     aws-region: ${{ secrets.AWS_REGION }}
-      - name: Configurar credenciais AWS
+      # OIDC: o GitHub emite um token temporário assinado para esta execução;
+      # a AWS valida esse token e entrega credenciais temporárias da Role.
+      # Nenhuma chave de acesso fica guardada no GitHub.
+      - name: Configurar credenciais AWS (OIDC)
         uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.KEY_ID_AWS }}
-          aws-secret-access-key: ${{ secrets.ACCESS_KEY_AWS }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       # O "id: ecr" permite ler a saída "registry" (ex.:
       # 123456789012.dkr.ecr.us-east-2.amazonaws.com) nos próximos passos,
