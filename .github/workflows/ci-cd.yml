@@ -16,26 +16,6 @@
 #          ├──> build (imagem + smoke test + Trivy) ──> publish (ECR)
 #   test ──┘                                            ^ só em push p/ develop/main
 #
-# Principais diferenças em relação ao ci.yml:
-#   1. "main" voltou para o gatilho de push. No ci.yml o build tinha lógica
-#      para gerar a tag prod-*, mas nunca rodava em main (só develop disparava).
-#   2. O build da imagem também roda em PRs (sem publicar). Assim um Dockerfile
-#      quebrado é pego ANTES do merge, e não depois.
-#   3. Build e publicação foram separados em jobs diferentes. A imagem é
-#      construída uma única vez, testada, escaneada e só então enviada — a
-#      mesma imagem validada é a que vai para o ECR.
-#   4. O job de publicação usa "environments" do GitHub (development/production),
-#      o que permite exigir aprovação manual antes de publicar em produção.
-#   5. O endereço do ECR vem da saída do amazon-ecr-login, em vez de ficar
-#      fixo no arquivo (o ci.yml usava a região do secret, mas a URL fixa em
-#      us-east-2 — se o secret mudasse, as duas coisas ficariam inconsistentes).
-#   6. O Trivy agora BLOQUEIA o pipeline quando encontra vulnerabilidade
-#      CRITICAL com correção disponível (antes era só informativo: exit-code 0).
-#   7. "concurrency" evita execuções duplicadas/concorrentes na mesma branch.
-#
-# ATENÇÃO: enquanto o ci.yml existir, os DOIS workflows vão rodar nos mesmos
-# eventos (e os dois vão publicar no ECR). Depois de validar este aqui, apague
-# o ci.yml ou desative-o na aba Actions do GitHub.
 # =============================================================================
 
 name: CI/CD
